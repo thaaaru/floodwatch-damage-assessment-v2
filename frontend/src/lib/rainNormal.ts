@@ -67,8 +67,8 @@ export function createRainNormalLayer(map: L.Map, getPal: () => Palette): RainNo
       const band = rainBand(r.pct_of_normal as number);
       const big = band === RAIN_BANDS.length - 1; // ≥150%
       const digits = String(r.pct_of_normal).length;
-      // With numbers: a pill sized to them (no "%", the legend says it). Without: a plain dot.
-      const [hw, hh] = showPct ? [digits * 3.5 + 5, 9] : big ? [8, 8] : [6, 6];
+      // With numbers: a pill sized to them, "%" included so it never reads as mm. Without: a plain dot.
+      const [hw, hh] = showPct ? [(digits + 1) * 3.5 + 5, 9] : big ? [8, 8] : [6, 6];
       // The district name rides beside the badge, on the side away from the station.
       // ponytail: name width estimated from character count, as in places.ts.
       return { band, b: pal.rain[band], hw, hh, nw: r.district.length * 6.6 + 4 };
@@ -101,7 +101,7 @@ export function createRainNormalLayer(map: L.Map, getPal: () => Palette): RainNo
       const html = `<svg class="fw-rain-leader" width="1" height="1" aria-hidden="true">
           <line x1="0" y1="0" x2="${dx}" y2="${dy}" stroke="${pal.label}" stroke-opacity="0.55" stroke-width="1"/></svg>
         <span class="fw-rain-dot" style="background:${pal.label}" aria-hidden="true"></span>
-        <span class="fw-rain-badge" style="left:${dx - hw}px;top:${dy - hh}px;width:${hw * 2}px;height:${hh * 2}px;background:${b.fill};border:1px solid ${b.border};color:${b.text}" aria-hidden="true">${showPct ? pct : ''}</span>
+        <span class="fw-rain-badge" style="left:${dx - hw}px;top:${dy - hh}px;width:${hw * 2}px;height:${hh * 2}px;background:${b.fill};border:1px solid ${b.border};color:${b.text}" aria-hidden="true">${showPct ? `${pct}%` : ''}</span>
         <span class="fw-rain-name" style="left:${dx < 0 ? dx - hw - 3 : dx + hw + 3}px;top:${dy}px;transform:translate(${dx < 0 ? '-100%' : '0'}, -50%)" aria-hidden="true">${esc(r.district)}</span>`;
       withOutlook(L.marker([r.lat, r.lon], {
         pane: PANE,

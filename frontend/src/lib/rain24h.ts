@@ -32,14 +32,16 @@ const PANE = 'fw-rain-24h'; // z 642: above place labels (640) so the values rea
 const ALL_GAUGES_ZOOM = 10;
 const ISLAND_MIN_MM = 75;
 const SIZE = 14;
+export const TAG_MIN_MM = 50; // only heavy totals carry a number; the rest are a coloured drop, value on hover or tap
 
-// Tag hangs below the drop without changing the icon's size, so the anchor stays on the station. Dry or stale: no value worth a tag.
+// Tag hangs below the drop without changing the icon's size, so the anchor stays on the station.
+// Neutral tag (dark text on white): the colour stays on the drop, the number stays readable on any background.
 function dropHtml(s: Rain24hStation, size: number): string {
   const band = rainDropBand(s.rain_24h_mm);
   if (s.stale) return rainDropSvg(size, 'none');
-  if (s.rain_24h_mm <= 0) return rainDropSvg(size, band.color);
+  if (s.rain_24h_mm < TAG_MIN_MM) return rainDropSvg(size, band.color);
   return `${rainDropSvg(size, band.color, s.rain_24h_mm >= RAIN_PULSE_MM)}<div style="position:absolute;top:100%;left:50%;width:60px;margin-left:-30px;display:flex;justify-content:center;pointer-events:none">
-    <div class="met-tag" style="margin-top:1px;padding:1px 4px;border-radius:4px;background:${band.color};color:${band.text};font:700 11px/1.1 -apple-system,system-ui,sans-serif;white-space:nowrap;box-shadow:0 0 0 1px #fff">${s.rain_24h_mm < 1 ? s.rain_24h_mm.toFixed(1) : Math.round(s.rain_24h_mm)}mm</div>
+    <div class="met-tag" style="margin-top:1px;padding:1px 4px;border-radius:4px;background:#fff;color:#0f172a;border:1px solid #64748b;font:700 11px/1.1 -apple-system,system-ui,sans-serif;white-space:nowrap">${Math.round(s.rain_24h_mm)}</div>
   </div>`;
 }
 
@@ -89,7 +91,7 @@ export function createRain24hLayer(map: L.Map): L.LayerGroup {
     if (!legendEl) return;
     const stale = (res?.stations ?? []).filter((s) => s.stale).length;
     const latest = res?.latest_observation_at ? ` · latest ${colomboTime(res.latest_observation_at)}` : '';
-    legendEl.innerHTML = `<summary>Rain in the last 24 h (observed)</summary>
+    legendEl.innerHTML = `<summary>Rain in the last 24 h, mm (observed)</summary>
       ${RAIN_DROP_BANDS.map((band) => `<div class="fw-legend-row"><span style="flex:none">${rainDropSvg(rainDropSize(SIZE, band.min), band.color)}</span>${band.label}</div>`).join('')}
       <div class="fw-legend-row"><span style="flex:none">${rainDropSvg(SIZE, 'none')}</span>No reading for over 3 h${stale ? ` (${stale})` : ''}</div>
       ${!showAll && res?.stations?.length ? `<p>Showing ${ISLAND_MIN_MM} mm or more. Zoom in to see all ${res.stations.length} gauges.</p>` : ''}
@@ -97,7 +99,8 @@ export function createRain24hLayer(map: L.Map): L.LayerGroup {
       ${res?.stale && res.stations?.length ? '<p>Source unavailable: showing the last good update.</p>' : ''}
       ${res?.stale && !res.stations?.length ? '<p>Could not load rain gauges. Turn this layer off and on to try again.</p>' : ''}
       ${res && !res.stale && !res.stations?.length ? '<p>No rain gauge data available right now.</p>' : ''}
-      <p>Met Dept drops (white tags) use the same colours, but count rain since 08:30.</p>
+      <p>Numbers on gauges with ${TAG_MIN_MM} mm or more; hover or tap any drop for its total.</p>
+      <p>Met Dept drops (dark tags) use the same colours, but count rain since 08:30.</p>
       <p>${RAIN24_CREDIT}${latest}</p>`;
     if (res && (res.stale || !res.stations?.length)) legendEl.setAttribute('open', ''); // a problem must show, even on phones
   };

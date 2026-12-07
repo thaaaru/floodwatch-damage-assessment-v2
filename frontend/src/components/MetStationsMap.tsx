@@ -98,7 +98,7 @@ const MET_PANE = 'fw-met-drops'; // z 645: above gauges (644) and place labels (
 function makeIcon(station: MetStation): L.DivIcon {
   const mm = station.rainfall_since_830am_mm ?? 0;
   const color = rainDropColor(mm);
-  const labelText = mm > 0 ? `${mm.toFixed(1)}mm` : '0';
+  const labelText = mm > 0 ? mm.toFixed(1) : '0'; // dark tag = Met (since 08:30); unit in the legend
   // Inline SVG drop, same as the NBRO drops but larger.
   return L.divIcon({
     className: 'met-station-marker',
@@ -109,14 +109,14 @@ function makeIcon(station: MetStation): L.DivIcon {
           margin-top: 3px;
           padding: 2px 6px;
           border-radius: 4px;
-          background: #ffffff;
-          color: #0f172a;
+          background: #0f172a;
+          color: #ffffff;
+          border: 1px solid #ffffff;
           font-family: -apple-system, system-ui, sans-serif;
           font-size: 11px;
           font-weight: 700;
           line-height: 1;
           white-space: nowrap;
-          box-shadow: 0 1px 2px rgba(0,0,0,0.25);
         ">${labelText}</div>
       </div>
     `,
@@ -407,13 +407,12 @@ export default function MetStationsMap({
       .addTo(map);
     controlRef.current = L.control.layers(undefined, undefined, { position: 'topleft' }).addTo(map);
     addSatelliteOption(L, controlRef.current, 'Context — Satellite (Esri)');
-    // Model context: on by default in technical mode, one tap off via the toolbar's "Forecast | vs normal".
+    // Model context: off by default; one tap on via the toolbar's "Last 24 h | Forecast | vs normal" (one at a time).
     const forecast = createForecastLayer(map);
     controlRef.current.addOverlay(forecast, 'Modelled — Rain forecast (Open-Meteo)');
     const rainNormal = createRainNormalLayer(map, getPal);
     reThemeRef.current.push(rainNormal.redraw);
     controlRef.current.addOverlay(rainNormal.layer, 'Modelled — Rainfall vs normal (ERA5)');
-    if (mode === 'technical') { forecast.addTo(map); rainNormal.layer.addTo(map); }
     addBulletinOverlays(map, controlRef.current, getPal, (f) => reThemeRef.current.push(f));
     // NBRO rain gauges (lib/rain24h.ts): on in technical mode. OSM hospitals/shelters (lib/facilities.ts): off by default.
     const rain24h = createRain24hLayer(map);
@@ -421,6 +420,11 @@ export default function MetStationsMap({
     reThemeRef.current.push(facilitiesLayer.redraw);
     if (mode === 'technical') rain24h.addTo(map);
     controlRef.current.addOverlay(rain24h, 'Observed — Rain last 24 h (NBRO via RISE)');
+    // One rain view at a time: measured, forecast and vs-normal all draw blue numbers, and together they read as one.
+    const rainViews: L.Layer[] = [rain24h, forecast, rainNormal.layer];
+    map.on('layeradd', (e: L.LayerEvent) => {
+      if (rainViews.includes(e.layer)) rainViews.forEach((l) => { if (l !== e.layer && map.hasLayer(l)) map.removeLayer(l); });
+    });
     controlRef.current.addOverlay(facilitiesLayer.layer, 'Context — Hospitals &amp; shelters (OpenStreetMap)');
     // Copernicus GFM: flood water mapped from Sentinel-1 radar (sees through cloud), one global layer per day.
     // A satellite passes over a given spot only every few days, so show the union of the last 12 days.
@@ -471,6 +475,7 @@ export default function MetStationsMap({
         themeRef.current = themeRef.current === 'dark' ? 'light' : 'dark';
         setTheme(themeRef.current);
       }, [
+        [rain24h, 'Last 24 h', 'Rain measured by NBRO gauges in the last 24 h'],
         [forecast, 'Forecast', 'Rain forecast, next 24 or 48 h (Open-Meteo model)'],
         [rainNormal.layer, 'vs normal', 'Rainfall compared with the 30-year normal (ERA5 model)'],
       ]);
