@@ -1256,6 +1256,7 @@ export interface RainOddsResponse { source: string; hours: number; locations: Ra
 export interface DataHealthSource {
   source: 'met' | 'nbro' | 'rivers' | 'era5'; status: 'ok' | 'warn' | 'fail'; count: number;
   latest: string | null; age_hours?: number | null; lag_days?: number | null; stale_count?: number; issues: string[];
+  problems?: { station: string; problem: string }[]; // rivers only: faults at the source
 }
 export interface DataHealth {
   checked_at: string | null; sources: DataHealthSource[];

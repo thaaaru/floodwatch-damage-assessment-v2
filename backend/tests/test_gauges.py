@@ -194,3 +194,17 @@ def test_read_endpoints_never_call_upstream(tmp_path, monkeypatch):
     assert client.get("/api/intel/rivers").json()["count"] == 1
     assert client.post("/api/intel/irrigation/refresh").status_code == 200
     assert client.post("/api/intel/rivers/refresh").status_code == 200
+
+
+def test_verify_read_back_matches_source_and_flags_drift(tmp_path):
+    f = irr.IrrigationFetcher(_engine(tmp_path))
+    src = [_reading("Magura", 6.2, 30), _reading("Magura", 6.5, 15),
+           _reading("Nagalagam Street", 5.5, 15, pulls=(4, 5, 7), basin="Kelani Ganga")]
+    f.ingest(src, STATIONS)
+    assert f.verify(src) == []  # feet converted the same way on both sides
+    # Source corrects the newest Magura reading in place; insert-or-ignore keeps our old value.
+    fixed = src[:1] + [{**src[1], "water_level": 7.1}] + src[2:]
+    f.ingest(fixed, STATIONS)
+    assert f.verify(fixed) == ["Magura: serving 6.5 m, source has 7.1 m"]
+    newer = src + [_reading("Magura", 6.6, 5)]  # fetched but never stored
+    assert f.verify(newer) == ["Magura: newest reading not stored"]

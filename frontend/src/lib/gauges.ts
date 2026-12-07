@@ -11,6 +11,7 @@ import { api, GaugeReading, GaugeStatus, IrrigationStation } from '@/lib/api';
 import { BASIN_CREDIT, GAUGE_CREDIT, LEVEL_NAME, STATUS_COLOR, STATUS_LABEL, STATUS_TEXT, aboutHours, colomboTime, trendArrow, worstStatus } from '@/lib/gaugeStatus';
 import { MARKER_RING, PALETTES, type FloodKey, type Palette, type StatusKey } from '@/lib/mapPalette';
 import { fillFlowOutlook } from '@/lib/flowOutlook';
+import { loadBasins } from '@/lib/basinRain';
 
 export { BASIN_CREDIT, GAUGE_CREDIT };
 
@@ -209,14 +210,7 @@ export function createGaugeLayer(
   return { layer, render };
 }
 
-let basinsPromise: Promise<GeoJSON.FeatureCollection> | null = null;
-export function loadBasins(): Promise<GeoJSON.FeatureCollection> {
-  basinsPromise ??= fetch('/data/river_basins.geojson').then((r) => {
-    if (!r.ok) throw new Error(`basins ${r.status}`);
-    return r.json();
-  });
-  return basinsPromise;
-}
+export { loadBasins }; // lives in lib/basinRain.ts, which stays free of Leaflet for server rendering
 
 
 const BASIN_PANE = 'fw-basins'; // z 350

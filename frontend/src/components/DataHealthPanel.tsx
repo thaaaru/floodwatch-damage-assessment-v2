@@ -21,6 +21,7 @@ export default function DataHealthPanel() {
 
   if (failed) return <p className={ui.body}>Could not load the data check. Reload the page to try again.</p>;
   if (!data) return <p className={ui.body}>Loading data check…</p>;
+  const problems = data.sources.find((s) => s.source === 'rivers')?.problems ?? [];
 
   return (
     <div className="space-y-3">
@@ -49,6 +50,14 @@ export default function DataHealthPanel() {
           );
         })}
       </ul>
+      {problems.length > 0 && (
+        <div className={ui.body}>
+          <p className="font-medium text-white">River gauges to fix at the source (Irrigation Dept):</p>
+          <ul className="mt-1 list-disc pl-4 text-xs">
+            {problems.map((p) => <li key={`${p.station}-${p.problem}`}>{p.station}: {p.problem}</li>)}
+          </ul>
+        </div>
+      )}
       {data.disagreements.length > 0 && (
         <div className={ui.body}>
           <p className="font-medium text-white">Met station far wetter than every NBRO gauge within 10 km:</p>
@@ -61,8 +70,8 @@ export default function DataHealthPanel() {
       )}
       <p className={ui.muted}>
         Checked {data.checked_at ? colomboTime(data.checked_at) : '—'}, every 30 minutes: how old each source is, impossible
-        values (below 0 or above 600 mm a day), readings frozen for 6 hours, and Met stations against nearby NBRO gauges.
-        It flags problems; it does not change the data.
+        values (below 0 or above 600 mm a day), readings frozen for 6 hours, Met stations against nearby NBRO gauges,
+        and every river level we serve against the Irrigation Dept source. It flags problems; it does not change the data.
       </p>
     </div>
   );

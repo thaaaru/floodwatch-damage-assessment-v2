@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Data health: every 30 min, check each live source for age, impossible values and frozen values,
-and compare Met stations with nearby NBRO gauges. Read-only: it flags, it never changes a feed.
+compare Met stations with nearby NBRO gauges, report the river sync's read-back check against the
+Irrigation Dept source, and list gauges broken at the source. Read-only: it flags, it never changes a feed.
+Met values can't be re-checked from here: the server can't reach meteo.gov.lk (hence the relay).
 Served at /api/health/data; no alerts (by decision)."""
 import asyncio
 import hashlib
@@ -83,7 +85,8 @@ class DataQuality:
         hours = (now - prev[1]).total_seconds() / 3600
         return f"values unchanged for {hours:.0f} h" if hours >= FROZEN_HOURS and any(values) else None
 
-    def evaluate(self, met: list[dict], nbro: dict, gauges: list[dict], era5: list[dict], now: datetime) -> dict:
+    def evaluate(self, met: list[dict], nbro: dict, gauges: list[dict], era5: list[dict], now: datetime,
+                 river_mismatches: list[str] = ()) -> dict:
         sources = []
 
         m = check_age("met", max((s["report_time_utc"] for s in met), default=None), len(met), now)
@@ -105,6 +108,14 @@ class DataQuality:
 
         r = check_age("rivers", max((g["observed_at"] for g in gauges if g.get("observed_at")), default=None), len(gauges), now)
         r["stale_count"] = sum(1 for g in gauges if g.get("stale"))
+        if river_mismatches:
+            r["issues"].append(f"{len(river_mismatches)} gauge(s) differ from the Irrigation Dept source: "
+                               + "; ".join(river_mismatches[:3]))
+        # Faults at the source, for the Irrigation Dept to fix; they do not change our status.
+        r["problems"] = [{"station": g["station"], "problem": f"no reading since {g['observed_at'][:10]}"}
+                         for g in gauges if g.get("stale") and g.get("observed_at")]
+        r["problems"] += [{"station": g["station"], "problem": "no flood levels set, so it can never show an alert"}
+                          for g in gauges if g.get("station") and g.get("alert_level_m") is None]
         sources.append(r)
 
         latest = max((d["as_of"] for d in era5 if d.get("as_of")), default=None)
@@ -138,7 +149,7 @@ class DataQuality:
         nbro = await safe(rain_24h_service.get, {})
         gauges = await safe(lambda: asyncio.to_thread(irrigation_fetcher.get_gauges), [])
         era5 = await safe(lambda: asyncio.to_thread(rain_history.overview), [])
-        report = self.evaluate(met, nbro, gauges, era5, datetime.now(timezone.utc))
+        report = self.evaluate(met, nbro, gauges, era5, datetime.now(timezone.utc), irrigation_fetcher.mismatches)
         bad = [f"{s['source']}: {'; '.join(s['issues'][:3])}" for s in report["sources"] if s["issues"]]
         if bad:
             logger.warning("Data health: %s", " | ".join(bad))

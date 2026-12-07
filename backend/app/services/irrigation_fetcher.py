@@ -552,6 +552,7 @@ class IrrigationFetcher:
 
     def __init__(self, db_engine: Optional[Engine] = None):
         self.engine = db_engine or default_engine
+        self.mismatches: list[str] = []  # last sync's read-back check (verify), read by the data check
 
     # ------------------------------------------------------------------
     # Ingest (scheduler only)
@@ -649,7 +650,34 @@ class IrrigationFetcher:
                 stations = []
         n = self.ingest(readings, stations)
         logger.info(f"Gauges synced: {n} readings ({'backfill' if empty else 'last 24h'}), {len(stations)} stations")
+        self.mismatches = self.verify(readings)
+        if self.mismatches:
+            logger.warning("Gauge read-back: %s", "; ".join(self.mismatches[:5]))
         return n
+
+    def verify(self, readings: list[dict]) -> list[str]:
+        """Read-back check: each gauge's newest upstream reading must be the one we serve, at the same level."""
+        newest: dict[str, dict] = {}
+        for r in readings:
+            name = (r.get("gauge") or "").strip()
+            if name and r.get("EditDate") and r["EditDate"] > newest.get(name, {}).get("EditDate", 0):
+                newest[name] = r
+        with self.engine.connect() as conn:
+            units = dict(conn.execute(select(GaugeStation.gauge, GaugeStation.unit)).all())
+        served = {g["station"]: g for g in self.get_gauges()}
+        out = []
+        for name, r in sorted(newest.items()):
+            g = served.get(name)
+            t = datetime.fromtimestamp(r["EditDate"] / 1000, tz=timezone.utc)
+            if not g or datetime.fromisoformat(g["observed_at"]) < t:
+                out.append(f"{name}: newest reading not stored")
+                continue
+            if r.get("water_level") is None or g["water_level_m"] is None:
+                continue
+            k = FT_TO_M if (units.get(name) or (_metadata_for(name) or {}).get("unit", "m")) == "ft" else 1.0
+            if abs(r["water_level"] * k - g["water_level_m"]) > 0.006:  # served level is rounded to cm
+                out.append(f"{name}: serving {g['water_level_m']} m, source has {round(r['water_level'] * k, 2)} m")
+        return out
 
     # ------------------------------------------------------------------
     # Reads (DB only, never upstream)

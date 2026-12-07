@@ -41,3 +41,15 @@ def test_empty_source_fails_and_dry_feed_may_sit_still():
     by = {s["source"]: s for s in r["sources"]}
     assert by["met"]["status"] == "fail" and by["rivers"]["status"] == "fail"
     assert by["nbro"]["issues"] == [] and by["era5"]["issues"] == ["no ERA5 history"]
+
+
+def test_river_mismatch_warns_and_source_faults_are_listed():
+    gauges = [{"station": "A", "observed_at": "2026-11-08T05:30:00+00:00", "stale": False, "alert_level_m": 4},
+              {"station": "Thambuththegama", "observed_at": "2026-11-01T06:30:00+00:00", "stale": True, "alert_level_m": 4},
+              {"station": "Ampara", "observed_at": "2026-11-08T05:30:00+00:00", "stale": False, "alert_level_m": None}]
+    r = DataQuality().evaluate(MET, NBRO, gauges, ERA5, NOW, ["A: serving 1.0 m, source has 1.2 m"])
+    rivers = {s["source"]: s for s in r["sources"]}["rivers"]
+    assert rivers["status"] == "warn" and "1 gauge(s) differ" in rivers["issues"][0]
+    assert rivers["problems"] == [
+        {"station": "Thambuththegama", "problem": "no reading since 2026-11-01"},
+        {"station": "Ampara", "problem": "no flood levels set, so it can never show an alert"}]
