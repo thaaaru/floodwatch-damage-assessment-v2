@@ -443,8 +443,43 @@ export default function MetStationsMap({
       L.tileLayer(`${GIBS}/${layer}/default/${time}/GoogleMapsCompatible_Level${level}/{z}/{y}/{x}.png`,
         { maxNativeZoom: level, opacity, pane: 'fw-flood', attribution });
     const halfHour = Math.floor((Date.now() - 7 * 36e5) / 18e5) * 18e5; // IMERG lands ~4-6 h after the fact
-    controlRef.current.addOverlay(gibs('IMERG_Precipitation_Rate_30min', new Date(halfHour).toISOString().slice(0, 19) + 'Z', 6, 0.8,
-      'Rain: <a href="https://gpm.nasa.gov/data/imerg">NASA GPM IMERG</a>'), 'Observed — Satellite rain rate, ~7 h ago (NASA)');
+    // IMERG cells are 0.1° (~11 km): zoomed in they turn into hard blocks. Its own pane is blurred by about
+    // half a cell at the current zoom (the whole pane, so tile edges don't show) and kept see-through.
+    const satPane = map.createPane('fw-sat-rain');
+    satPane.style.zIndex = '250';
+    satPane.style.pointerEvents = 'none';
+    const blurSat = () => { satPane.style.filter = `blur(${Math.min(24, (256 * 2 ** map.getZoom() * 0.1) / 360 * 0.6).toFixed(1)}px)`; };
+    blurSat();
+    map.on('zoomend', blurSat);
+    // NASA's palette runs green (light) → yellow → orange → red (heavy). The greens cover most of the
+    // island on any wet day and drown the map, so each tile is drawn to a canvas and green-dominant pixels
+    // (red channel under 3/4 of green) are cleared: only moderate-to-heavy rain is left.
+    const SatRain = L.TileLayer.extend({
+      createTile(coords: L.Coords, done: L.DoneCallback) {
+        const c = document.createElement('canvas');
+        c.width = c.height = 256;
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => {
+          const ctx = c.getContext('2d', { willReadFrequently: true });
+          if (ctx) {
+            ctx.drawImage(img, 0, 0, 256, 256);
+            const px = ctx.getImageData(0, 0, 256, 256);
+            const d = px.data;
+            for (let i = 0; i < d.length; i += 4) if (d[i] < 0.75 * d[i + 1]) d[i + 3] = 0;
+            ctx.putImageData(px, 0, 0);
+          }
+          done(undefined, c);
+        };
+        img.onerror = () => done(new Error('tile'), c);
+        img.src = (this as unknown as L.TileLayer).getTileUrl(coords);
+        return c;
+      },
+    });
+    controlRef.current.addOverlay(
+      new (SatRain as unknown as new (url: string, o: L.TileLayerOptions) => L.TileLayer)(`${GIBS}/IMERG_Precipitation_Rate_30min/default/${new Date(halfHour).toISOString().slice(0, 19)}Z/GoogleMapsCompatible_Level6/{z}/{y}/{x}.png`,
+        { maxNativeZoom: 6, opacity: 0.6, pane: 'fw-sat-rain', attribution: 'Rain: <a href="https://gpm.nasa.gov/data/imerg">NASA GPM IMERG</a>' }),
+      'Observed — Satellite rain rate, moderate and heavy, ~7 h ago (NASA)');
     controlRef.current.addOverlay(gibs('SMAP_L4_Analyzed_Root_Zone_Soil_Moisture', day(4), 6, 0.6,
       'Soil moisture: <a href="https://smap.jpl.nasa.gov/">NASA SMAP</a>'), 'Modelled — Soil wetness, 4 days ago (NASA SMAP)');
     // Himawari-9 infrared clouds (JMA, every 10 min): look up the newest image time when the layer is switched on.
