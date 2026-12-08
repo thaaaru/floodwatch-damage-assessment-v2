@@ -100,7 +100,7 @@ export function createRain24hLayer(map: L.Map): L.LayerGroup {
       ${res?.stale && !res.stations?.length ? '<p>Could not load rain gauges. Turn this layer off and on to try again.</p>' : ''}
       ${res && !res.stale && !res.stations?.length ? '<p>No rain gauge data available right now.</p>' : ''}
       <p>Numbers on gauges with ${TAG_MIN_MM} mm or more; hover or tap any drop for its total.</p>
-      <p>Met Dept drops (dark tags) use the same colours, but count rain since 08:30.</p>
+      <p>Met Dept drops (grey tags) use the same colours, but count rain since 08:30.</p>
       <p>${RAIN24_CREDIT}${latest}</p>`;
     if (res && (res.stale || !res.stations?.length)) legendEl.setAttribute('open', ''); // a problem must show, even on phones
   };

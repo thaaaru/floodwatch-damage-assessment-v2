@@ -98,26 +98,27 @@ const MET_PANE = 'fw-met-drops'; // z 645: above gauges (644) and place labels (
 function makeIcon(station: MetStation): L.DivIcon {
   const mm = station.rainfall_since_830am_mm ?? 0;
   const color = rainDropColor(mm);
-  const labelText = mm > 0 ? mm.toFixed(1) : '0'; // dark tag = Met (since 08:30); unit in the legend
+  // Grey tag = Met (since 08:30); unit in the legend. No rain, no tag: the drop's colour already says so.
+  const tag = mm > 0 ? `<div class="met-tag" style="
+          margin-top: 3px;
+          padding: 1px 4px;
+          border-radius: 4px;
+          background: #e2e8f0;
+          color: #0f172a;
+          border: 1px solid #94a3b8;
+          font-family: -apple-system, system-ui, sans-serif;
+          font-size: 11px;
+          font-weight: 700;
+          line-height: 1;
+          white-space: nowrap;
+        ">${mm.toFixed(1)}</div>` : '';
   // Inline SVG drop, same as the NBRO drops but larger.
   return L.divIcon({
     className: 'met-station-marker',
     html: `
       <div style="display:flex; flex-direction:column; align-items:center; cursor:pointer;">
         ${rainDropSvg(rainDropSize(16, mm), color, mm >= RAIN_PULSE_MM)}
-        <div class="met-tag" style="
-          margin-top: 3px;
-          padding: 2px 6px;
-          border-radius: 4px;
-          background: #0f172a;
-          color: #ffffff;
-          border: 1px solid #ffffff;
-          font-family: -apple-system, system-ui, sans-serif;
-          font-size: 11px;
-          font-weight: 700;
-          line-height: 1;
-          white-space: nowrap;
-        ">${labelText}</div>
+        ${tag}
       </div>
     `,
     iconSize: [60, 48],
