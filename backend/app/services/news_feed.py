@@ -4,9 +4,9 @@ News & updates feed (/news), refreshed server-side every 15 minutes by the
 scheduler. Page visits read the in-memory snapshot only (GET /api/news).
 
 Sources (all public, no key unless noted):
-  - SL Met       https://meteo.gov.lk/content.json: forecasts with their real
-                 "Issued at" times; severe-weather advisory PDFs dated by the
-                 PDF's Last-Modified header.
+  - SL Met       https://meteo.gov.lk/api/warnings/public: colour-coded warnings
+                 (level, districts, valid-from/to), pushed by the Sri Lanka relay
+                 or fetched directly. (content.json died in the Dec 2026 redesign.)
   - NewsFirst    english.newsfirst.lk weather tag via the site's own JSON API
                  (apienglish.newsfirst.lk), real publish times (date_gmt).
   - GDACS        TC/FL events, filtered to Sri Lanka's region by event location.
@@ -24,7 +24,6 @@ import html
 import logging
 import re
 from datetime import datetime, timedelta, timezone
-from email.utils import parsedate_to_datetime
 from typing import Optional
 
 import httpx
@@ -134,62 +133,65 @@ ADVISORIES = {
 }
 
 
-async def fetch_slmet(client: httpx.AsyncClient) -> list[dict]:
-    for attempt in range(3):  # meteo.gov.lk has occasional connect timeouts; a refresh is 15 min away otherwise
-        try:
-            r = await client.get("https://meteo.gov.lk/content.json", headers=UA)
-            break
-        except httpx.TransportError:
-            if attempt == 2:
-                raise
-            await asyncio.sleep(2)
-    r.raise_for_status()
-    data = r.json()
+MET_LEVEL_SEVERITY = {"red": "critical", "amber": "warning", "orange": "warning", "yellow": "info"}
+MET_SYSTEM = re.compile(r"cyclonic storm|cyclone|deep depression|depression|low[- ]pressure", re.I)
+
+
+def _iso(v) -> Optional[datetime]:
+    try:
+        return datetime.fromisoformat(str(v).replace("Z", "+00:00")) if v else None
+    except ValueError:
+        return None
+
+
+def parse_met_warnings(warnings) -> list[dict]:
+    """meteo.gov.lk /api/warnings/public -> news items (kind Warning, so the strip above the map pins
+    them until validTo). Title is the Met Dept's own level, type and districts; no wording invented."""
     out = []
-
-    pwf = _english_block(data.get("public_weather_forecast") or "", "WEATHER FORECAST FOR")
-    if pwf:
-        title = pwf.splitlines()[0].strip().title()
-        heavy = bool(re.search(r"fairly heavy|heavy falls|75\s*mm|100\s*mm|150\s*mm", pwf, re.I))
-        out.append(item("slmet-public-" + title, title, _paragraphs(pwf, 1, 2), "SL Met", "🇱🇰",
-                        "https://meteo.gov.lk", parse_issued_local(pwf), "weather", "warning" if heavy else "info",
-                        kind="Forecast"))
-
-    sea = _english_block(data.get("sea_weather_forecast") or "", "WEATHER FORECAST FOR SEA AREAS")
-    if sea:
-        issued = parse_issued_local(sea)
-        rough = bool(re.search(r"rough|strong winds|gale", sea, re.I))
-        out.append(item(f"slmet-sea-{issued.isoformat() if issued else 'undated'}", "Sea area weather forecast",
-                        _paragraphs(sea, 1, 2), "SL Met", "🌊", "https://meteo.gov.lk", issued, "weather",
-                        "warning" if rough else "info", kind="Forecast"))
-
-    fleet = data.get("fleet_shipping_forecast") or ""
-    system = re.search(r"[^.\n]*(cyclonic storm|cyclone|deep depression|depression|low[- ]pressure area)[^.\n]*\.", fleet, re.I)
-    if system:
-        issued = parse_issued_utc(fleet)
-        name = re.search(r'"([^"]+)"', system.group(0))
-        out.append(item(f"slmet-fleet-{issued.isoformat() if issued else 'undated'}",
-                        f'Cyclonic storm "{name.group(1)}"' if name else "Weather system advisory (fleet forecast)",
-                        system.group(0).strip(), "SL Met", "🌀", "https://meteo.gov.lk", issued, "cyclone",
-                        "critical" if re.search(r"cyclonic storm|severe", system.group(0), re.I) else "warning",
-                        kind="Advisory", expires_at=parse_valid_until(fleet)))
-
-    for key, path in (data.get("severe_weather_advisory") or {}).items():
-        if not path or key not in ADVISORIES:
+    for w in warnings if isinstance(warnings, list) else []:
+        if not isinstance(w, dict) or (w.get("status") or "published") != "published" or not w.get("_id"):
             continue
-        url = f"https://meteo.gov.lk/{path.lstrip('/')}"
-        published = None
-        try:  # the PDF's Last-Modified is its real publish time
-            h = await client.head(url, headers=UA)
-            if h.headers.get("last-modified"):
-                published = parsedate_to_datetime(h.headers["last-modified"])
-        except Exception as e:
-            logger.info(f"SL Met advisory HEAD failed for {url}: {e}")
-        title, category, severity = ADVISORIES[key]
-        out.append(item(f"slmet-{key}-{published.isoformat() if published else 'undated'}", title,
-                        "Advisory issued by the Department of Meteorology (PDF).", "SL Met", "⚠️", url,
-                        published, category, severity, kind="Advisory"))
+        level = str(w.get("level") or "").strip()                    # "Amber – Be Prepared"
+        colour = level.split()[0].lower() if level else ""
+        wtype = str(w.get("type") or "Weather").strip()
+        areas = [a for a in (w.get("areas") or []) if isinstance(a, str) and "map" not in a.lower()]
+        title = f"{colour.title()} {wtype.lower()} warning" if colour else f"{wtype} warning"
+        if areas:
+            title += ": " + ", ".join(areas)
+        english = ((w.get("content") or {}).get("English") or {})
+        details = _strip(english.get("details") or "")
+        until = _iso(w.get("validTo"))
+        summary = (f"{level}. " if level else "") + (details[:300] if details else "Issued by the Department of Meteorology.")
+        if until:
+            summary += f" Valid until {until.astimezone(COLOMBO).strftime('%d %b %H:%M')} Colombo time."
+        published = _iso(w.get("updatedAt")) or _iso(w.get("createdAt")) or _iso(w.get("validFrom"))
+        system = MET_SYSTEM.search(details) or MET_SYSTEM.search(wtype)
+        out.append(item(f"slmet-warning-{w['_id']}-{w.get('updatedAt') or ''}", title, summary, "SL Met",
+                        "🌀" if system else "⚠️", "https://meteo.gov.lk/", published,
+                        "cyclone" if system else "weather", MET_LEVEL_SEVERITY.get(colour, "warning"),
+                        kind="Warning", expires_at=until))
     return out
+
+
+async def fetch_slmet(client: httpx.AsyncClient) -> list[dict]:
+    """Met Dept warnings: the relay's push when fresh (the site only answers Sri Lankan IPs), else direct.
+    content.json (forecasts, advisory PDFs) stopped serving data in the Dec 2026 site redesign."""
+    from .met_department import WARNINGS_URL, met_department_service
+    warnings = met_department_service.relayed_warnings()
+    if warnings is None:
+        for attempt in range(3):  # meteo.gov.lk has occasional connect timeouts; a refresh is 15 min away otherwise
+            try:
+                r = await client.get(WARNINGS_URL, headers={**UA, "Accept": "application/json"})
+                break
+            except httpx.TransportError:
+                if attempt == 2:
+                    raise
+                await asyncio.sleep(2)
+        r.raise_for_status()
+        warnings = r.json()
+    if not isinstance(warnings, list):
+        raise ValueError("Met warnings API did not return a list")
+    return parse_met_warnings(warnings)
 
 
 # ---------------------------------------------------------------------------

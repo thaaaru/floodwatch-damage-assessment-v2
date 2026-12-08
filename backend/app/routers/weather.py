@@ -121,7 +121,8 @@ async def get_met_stations():
 
 @router.post("/met-stations/upload", include_in_schema=False)
 async def upload_met_bulletin(request: Request, x_relay_token: str = Header(default="")):
-    """The Sri Lanka relay pushes meteo.gov.lk's 3hourly.xlsx here (the site only answers Sri Lankan IPs)."""
+    """The Sri Lanka relay pushes meteo.gov.lk data here (the site only answers Sri Lankan IPs):
+    JSON {"observations": [...], "warnings": [...]} from the new API, or the old 3hourly.xlsx."""
     import hmac
     token = get_settings().met_relay_token
     if not token:
@@ -132,7 +133,11 @@ async def upload_met_bulletin(request: Request, x_relay_token: str = Header(defa
     if not body or len(body) > 2_000_000:
         raise HTTPException(status_code=413 if body else 400)
     try:
-        stations = await met_department_service.accept_bulletin(body)
+        if request.headers.get("content-type", "").startswith("application/json"):
+            import json
+            stations = await met_department_service.accept_json(json.loads(body))
+        else:
+            stations = await met_department_service.accept_bulletin(body)
     except Exception as exc:
         raise HTTPException(status_code=422, detail=f"not a Met Dept bulletin: {type(exc).__name__}")
     return {"stations": len(stations), "report_time_utc": stations[0].report_time_utc}

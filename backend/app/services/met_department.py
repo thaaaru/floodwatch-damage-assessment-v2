@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import logging
 import re
 from dataclasses import dataclass, asdict
@@ -40,7 +41,10 @@ from openpyxl import load_workbook
 
 logger = logging.getLogger(__name__)
 
-EXCEL_URL = "https://meteo.gov.lk/excels/3hourly.xlsx"
+EXCEL_URL = "https://meteo.gov.lk/excels/3hourly.xlsx"  # 404 since the Dec 2026 redesign; still accepted from the relay
+# The redesigned site's JSON API (undocumented; found in its page code).
+OBS_URL = "https://meteo.gov.lk/api/observations/three-hourly/latest"
+WARNINGS_URL = "https://meteo.gov.lk/api/warnings/public"
 
 # Station coordinates. The Met Dept Excel does NOT include lat/lon, so we
 # maintain a canonical lookup. WMO IDs are stable; we key on those when
@@ -116,6 +120,40 @@ def _parse_report_time(raw) -> Optional[datetime]:
     return None
 
 
+def parse_observations(rows) -> list["MetStation"]:
+    """/api/observations/three-hourly/latest -> stations. Known WMO stations keep our canonical
+    name and coordinates; an unknown one is taken as published when it has coordinates."""
+    out: list[MetStation] = []
+    for r in rows if isinstance(rows, list) else []:
+        if not isinstance(r, dict):
+            continue
+        try:
+            wmo_id = int(r.get("stationId"))
+        except (TypeError, ValueError):
+            continue
+        meta = STATION_LOCATIONS.get(wmo_id) or STATION_BY_NAME.get(str(r.get("stationName") or "").strip().lower())
+        if meta is None:
+            if not isinstance(r.get("lat"), (int, float)) or not isinstance(r.get("lon"), (int, float)):
+                continue
+            meta = {"name": str(r.get("stationName") or wmo_id), "district": str(r.get("district") or ""),
+                    "lat": float(r["lat"]), "lon": float(r["lon"])}
+        try:
+            report = datetime.fromisoformat(str(r.get("reportTime")).replace("Z", "+00:00")).astimezone(timezone.utc)
+        except ValueError:
+            continue  # never invent a report time
+        temp, rh = r.get("temperature"), r.get("humidity")
+        out.append(MetStation(
+            wmo_id=wmo_id, name=meta["name"], district=meta["district"], latitude=meta["lat"], longitude=meta["lon"],
+            report_time_utc=report.isoformat(),
+            rainfall_3h_mm=_parse_rainfall(r.get("rainfall")),
+            rainfall_since_830am_mm=_parse_rainfall(r.get("totalRfSince830")),
+            temperature_c=float(temp) if isinstance(temp, (int, float)) else None,
+            relative_humidity_pct=int(rh) if isinstance(rh, (int, float)) else None,
+            weather_type=str(r.get("weatherType") or "").strip().lower(),
+        ))
+    return out
+
+
 @dataclass
 class MetStation:
     """One reading from a Met Dept WMO station."""
@@ -154,6 +192,9 @@ class MetDepartmentService:
     LAST_GOOD_PATH: Optional[Path] = (
         Path(__file__).resolve().parents[2] / "cache" / "met_department_last_good.xlsx"
     )
+    LAST_GOOD_JSON_PATH: Optional[Path] = (
+        Path(__file__).resolve().parents[2] / "cache" / "met_department_last_good.json"
+    )
 
     def __init__(self) -> None:
         self._client: Optional[httpx.AsyncClient] = None
@@ -163,6 +204,15 @@ class MetDepartmentService:
         self._cache_lock = asyncio.Lock()
         self._last_report_time: Optional[datetime] = None
         self._failed_at: Optional[datetime] = None
+        # Warnings list (as /api/warnings/public returns it) last pushed by the relay, and when.
+        self._warnings: Optional[list] = None
+        self._warnings_at: Optional[datetime] = None
+
+    def relayed_warnings(self, max_age: timedelta = timedelta(hours=1)) -> Optional[list]:
+        """The warnings the relay last pushed, or None if none arrived within max_age."""
+        if self._warnings is None or self._warnings_at is None:
+            return None
+        return self._warnings if datetime.now(timezone.utc) - self._warnings_at <= max_age else None
 
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is None:
@@ -249,12 +299,29 @@ class MetDepartmentService:
             self._last_report_time = datetime.fromisoformat(stations[0].report_time_utc)
         return stations
 
-    def _save_last_good(self, content: bytes) -> None:
-        if self.LAST_GOOD_PATH is None:
+    async def accept_json(self, bundle) -> list[MetStation]:
+        """Take {"observations": [...], "warnings": [...] | null} from the relay (the new JSON API).
+        Raises ValueError if it has no stations; warnings are kept only when they are a list."""
+        if not isinstance(bundle, dict):
+            raise ValueError("expected a JSON object")
+        stations = parse_observations(bundle.get("observations"))
+        if not stations:
+            raise ValueError("no known stations")
+        self._save_last_good(json.dumps(bundle["observations"]).encode(), self.LAST_GOOD_JSON_PATH)
+        if isinstance(bundle.get("warnings"), list):
+            self._warnings, self._warnings_at = bundle["warnings"], datetime.now(timezone.utc)
+        async with self._cache_lock:
+            self._cache, self._cache_at, self._failed_at = stations, datetime.now(timezone.utc), None
+            self._last_report_time = datetime.fromisoformat(stations[0].report_time_utc)
+        return stations
+
+    def _save_last_good(self, content: bytes, path: Optional[Path] = None) -> None:
+        path = path if path is not None else self.LAST_GOOD_PATH
+        if path is None:
             return
         try:
-            self.LAST_GOOD_PATH.parent.mkdir(parents=True, exist_ok=True)
-            self.LAST_GOOD_PATH.write_bytes(content)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
         except OSError as exc:
             logger.warning("Could not save Met Dept bulletin: %s", exc)
 
@@ -262,15 +329,25 @@ class MetDepartmentService:
         client = await self._get_client()
         # Cache-bust on every fetch since their CDN has aggressive headers.
         params = {"t": int(datetime.now(timezone.utc).timestamp())}
-        resp = await client.get(EXCEL_URL, params=params)
+        resp = await client.get(OBS_URL, params=params, headers={"Accept": "application/json"})
         resp.raise_for_status()
-        stations = self._parse_workbook(resp.content)
+        stations = parse_observations(resp.json())
         if stations:
-            self._save_last_good(resp.content)
+            self._save_last_good(resp.content, self.LAST_GOOD_JSON_PATH)
         return stations
 
     def _read_fallback(self) -> list[MetStation]:
-        """Last bulletin saved to disk, else the bundled one; [] if neither is usable."""
+        """Last readings saved to disk (JSON, then the older xlsx), else the bundled bulletin; [] if none is usable."""
+        path = self.LAST_GOOD_JSON_PATH
+        if path is not None and path.is_file():
+            try:
+                stations = parse_observations(json.loads(path.read_bytes()))
+            except ValueError as exc:
+                logger.warning("Saved Met Dept readings %s are unreadable: %s", path, exc)
+                stations = []
+            if stations:
+                logger.warning("Serving saved measured Met Dept readings from %s", path)
+                return stations
         for path in (self.LAST_GOOD_PATH, self.FALLBACK_BULLETIN_PATH):
             if path is None or not path.is_file():
                 continue

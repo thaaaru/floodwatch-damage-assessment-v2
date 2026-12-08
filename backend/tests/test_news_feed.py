@@ -108,3 +108,41 @@ def test_gdacs_uses_latest_episode_level_and_flags_only_sri_lanka_storms():
     assert ours["kind"] == "Warning" and ours["severity"] == "warning"
     [named] = nf.parse_gdacs([tc(88.0, 16.0, "India, Sri Lanka", episode="Red")])
     assert named["kind"] == "Warning" and named["severity"] == "critical"
+
+
+# Shaped like /api/warnings/public on 8 Dec 2026 (details trimmed).
+MET_WARNINGS = [
+    {"_id": "6b179df9", "status": "published", "level": "Amber – Be Prepared", "type": "Heavy Rain",
+     "areas": ["Ampara", "Badulla"], "updatedAt": "2026-12-08T13:41:50.573Z",
+     "validFrom": "2026-12-08T06:30:00.000Z", "validTo": "2026-12-09T06:30:00.000Z",
+     "content": {"English": {"title": "Amber Warning (Be Prepared)",
+                             "details": "<p>The Depression area in the southeast of Sri Lanka, intensified into a "
+                                        "Deep Depression &amp; lay centered near 3.5°N.</p>"}}},
+    {"_id": "6b17a404", "status": "published", "level": "Red – Take Action", "type": "Marine",
+     "areas": ["As shown in the map"], "createdAt": "2026-12-08T06:30:28.327Z", "updatedAt": "2026-12-08T06:38:20.194Z",
+     "validFrom": "2026-12-08T05:00:00.000Z", "validTo": "2026-12-09T05:00:00.000Z"},
+    {"_id": "old", "status": "draft", "level": "Red – Take Action", "type": "Marine"},
+]
+
+
+def test_met_warnings_become_pinned_warning_items():
+    rain, marine = nf.parse_met_warnings(MET_WARNINGS)  # the draft is skipped
+    assert rain["title"] == "Amber heavy rain warning: Ampara, Badulla"
+    assert (rain["kind"], rain["severity"], rain["category"], rain["sourceIcon"]) == ("Warning", "warning", "cyclone", "🌀")
+    assert rain["expiresAt"] == "2026-12-09T06:30:00+00:00" and rain["publishedAt"] == "2026-12-08T13:41:50.573000+00:00"
+    assert rain["summary"].startswith("Amber – Be Prepared. The Depression area") and "Deep Depression & lay" in rain["summary"]
+    assert rain["summary"].endswith("Valid until 09 Dec 12:00 Colombo time.")
+    assert marine["title"] == "Red marine warning" and marine["severity"] == "critical" and marine["category"] == "weather"
+    assert nf.parse_met_warnings({"error": "x"}) == []
+
+
+def test_slmet_prefers_the_relay_push_over_a_direct_fetch(monkeypatch):
+    import asyncio
+    from app.services.met_department import met_department_service as met
+
+    class NoClient:
+        async def get(self, *a, **k):
+            raise AssertionError("fetched meteo.gov.lk although the relay pushed fresh warnings")
+    monkeypatch.setattr(met, "relayed_warnings", lambda: MET_WARNINGS[:1])
+    [item] = asyncio.run(nf.fetch_slmet(NoClient()))
+    assert item["source"] == "SL Met" and item["kind"] == "Warning"
