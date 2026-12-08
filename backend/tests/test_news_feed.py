@@ -146,3 +146,19 @@ def test_slmet_prefers_the_relay_push_over_a_direct_fetch(monkeypatch):
     monkeypatch.setattr(met, "relayed_warnings", lambda: MET_WARNINGS[:1])
     [item] = asyncio.run(nf.fetch_slmet(NoClient()))
     assert item["source"] == "SL Met" and item["kind"] == "Warning"
+
+
+def test_imd_hashed_file_names_dated_from_last_modified():
+    # rsmcnewdelhi.imd.gov.in on 8 Dec 2026: file names are hashes with no date in them.
+    page = ('<img src="images/warning.png" alt="Warning"><a href="uploads/archive/47/47_8db2.pdf" target="_blank">'
+            'Deep Depression over East Equatorial Indian Ocean &amp; adjoining Southwest  Bay of Bengal</a>'
+            '<h3>Cyclone Warnings/Advisory</h3><ul class="menu">'
+            '<li><a href="uploads/archive/1/1_d7c24bcd.pdf" target="_blank" rel="noopener">National Bulletin</a></li>'
+            '<li><a href="uploads/archive/2/2_e000892e.pdf" target="_blank" rel="noopener">RSMC Bulletin</a></li>'
+            '<li><a href="uploads/No Cyclone.pdf" target="_blank" rel="noopener">TCAC Bulletin</a></li></ul>')
+    assert nf.imd_rsmc_href(page) == "uploads/archive/2/2_e000892e.pdf"
+    [i] = nf.parse_imd(page, datetime(2026, 12, 8, 9, 20, tzinfo=timezone.utc))
+    assert i["title"] == "IMD cyclone bulletin (0920 UTC, 08 Dec 2026)" and i["kind"] == "Warning"
+    assert i["expiresAt"] == "2026-12-09T09:20:00+00:00" and "Deep Depression over East Equatorial" in i["summary"]
+    [undated] = nf.parse_imd(page)  # no Last-Modified: stays undated, no date invented
+    assert undated["publishedAt"] is None and undated["expiresAt"] is None

@@ -24,6 +24,7 @@ import html
 import logging
 import re
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from typing import Optional
 
 import httpx
@@ -281,14 +282,25 @@ def parse_gdacs(features: list[dict]) -> list[dict]:
 IMD_BASE = "https://rsmcnewdelhi.imd.gov.in/"
 
 
-def parse_imd(page: str) -> list[dict]:
+def imd_rsmc_href(page: str) -> Optional[str]:
+    """The 'RSMC Bulletin' link in the Cyclone Warnings/Advisory menu."""
     block = page[page.find("Cyclone Warnings/Advisory"):] if "Cyclone Warnings/Advisory" in page else page
-    # The RSMC bulletin is a Tropical_Weather_Outlook PDF, or a Tropical_cyclone_advisory PDF while a storm is active.
-    m = re.search(r'href="([^"]*_based_on_(\d{4})_UTC_of_(\d{2})\.(\d{2})\.(\d{4})\.pdf)"', block)
-    if not m:
+    m = re.search(r'href="([^"]+\.pdf)"[^>]*>\s*RSMC Bulletin', block)
+    return m.group(1) if m else None
+
+
+def parse_imd(page: str, published: Optional[datetime] = None) -> list[dict]:
+    """published: the bulletin's time when its file name no longer carries it (Dec 2026: names are
+    hashes, so fetch_imd passes the PDF's Last-Modified). Never invented: None stays undated."""
+    block = page[page.find("Cyclone Warnings/Advisory"):] if "Cyclone Warnings/Advisory" in page else page
+    href = imd_rsmc_href(page)
+    if not href or "no cyclone" in href.lower():
         return []
-    href, hhmm, dd, mm, yyyy = m.groups()
-    published = datetime(int(yyyy), int(mm), int(dd), int(hhmm[:2]), int(hhmm[2:]), tzinfo=timezone.utc)
+    # Older names: Tropical_Weather_Outlook / Tropical_cyclone_advisory ..._based_on_0300_UTC_of_DD.MM.YYYY.pdf
+    m = re.search(r'_based_on_(\d{4})_UTC_of_(\d{2})\.(\d{2})\.(\d{4})\.pdf$', href)
+    if m:
+        hhmm, dd, mm, yyyy = m.groups()
+        published = datetime(int(yyyy), int(mm), int(dd), int(hhmm[:2]), int(hhmm[2:]), tzinfo=timezone.utc)
     national = re.search(r'href="([^"]+)"[^>]*>\s*National Bulletin', block)
     active = bool(national and "no cyclone" not in national.group(1).lower())
     headline = re.search(r'warning\.png"[^>]*>\s*<a [^>]*>([^<]+)</a>', page)
@@ -297,17 +309,31 @@ def parse_imd(page: str) -> list[dict]:
         active = False
     summary = ((" ".join(headline.group(1).split()) + ". " if headline else "") + "Cyclone bulletins are active for the North Indian Ocean - see RSMC New Delhi."
                if active else "Daily tropical weather outlook for the North Indian Ocean; no cyclone bulletin in force.")
-    return [item(f"imd-two-{published.isoformat()}",
-                 f"IMD {'Tropical Cyclone Advisory' if 'advisory' in href.lower() else 'Tropical Weather Outlook'} ({hhmm} UTC, {published:%d %b %Y})", summary, "IMD RSMC", "🇮🇳",
+    if "advisory" in href.lower():
+        name = "Tropical Cyclone Advisory"
+    elif m:
+        name = "Tropical Weather Outlook"
+    else:  # hashed file name: what it is follows from whether a system is active
+        name = "cyclone bulletin" if active else "Tropical Weather Outlook"
+    when = f" ({published:%H%M} UTC, {published:%d %b %Y})" if published else ""
+    return [item(f"imd-two-{published.isoformat() if published else href}", f"IMD {name}{when}", summary, "IMD RSMC", "🇮🇳",
                  IMD_BASE + href.replace(" ", "%20").lstrip("/"), published, "cyclone",
                  "warning" if active else "info", kind="Warning" if active else "Forecast",
-                 expires_at=published + timedelta(hours=24) if active else None)]
+                 expires_at=published + timedelta(hours=24) if active and published else None)]
 
 
 async def fetch_imd(client: httpx.AsyncClient) -> list[dict]:
     r = await client.get(IMD_BASE, headers=UA)
     r.raise_for_status()
-    items = parse_imd(r.text)
+    published, href = None, imd_rsmc_href(r.text)
+    if href and "_based_on_" not in href and "no cyclone" not in href.lower():
+        try:  # hashed name: the PDF's Last-Modified is its publish time
+            h = await client.head(IMD_BASE + href.replace(" ", "%20").lstrip("/"), headers=UA)
+            if h.headers.get("last-modified"):
+                published = parsedate_to_datetime(h.headers["last-modified"])
+        except Exception as e:
+            logger.info(f"IMD bulletin HEAD failed: {e}")
+    items = parse_imd(r.text, published)
     if not items:
         raise ValueError("Tropical Weather Outlook link not found (page layout changed?)")
     return items
