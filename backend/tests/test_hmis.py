@@ -16,7 +16,7 @@ NOW = datetime.now(timezone.utc).replace(second=0, microsecond=0)
 
 def _engine(tmp_path):
     eng = create_engine(f"sqlite:///{tmp_path / 'h.db'}")
-    Base.metadata.create_all(eng, tables=[Base.metadata.tables["gauge_readings"], Base.metadata.tables["gauge_stations"]])
+    Base.metadata.create_all(eng, tables=[Base.metadata.tables[t] for t in ("gauge_readings", "gauge_stations", "gauge_info")])
     return eng
 
 
@@ -73,6 +73,44 @@ def test_ingest_feeds_get_gauges_with_status_and_source(tmp_path):
     assert g["source"] == "hmis" and g["basin"] == "Maduru Oya"
     assert g["status"] == "major" and g["water_level_m"] == 8.06 and g["trend"] == "rising"
     assert g["lat"] == pytest.approx(7.93874) and not g["stale"]
+
+
+ARCGIS_DEVICES = [
+    # same gauge as ArcGIS "Hanwella", same major level -> facts added
+    {"device_id": "Kelani Ganga_Hanwella", "station_name": "Hanwella", "status": "Active", "device_category_name": "Auto",
+     "institute_name": "Irrigation Department", "latitude": "6.9", "longitude": "80.08",
+     "threshold_value": {"alert": "6.50", "minor": "7.50", "major": "9.50", "extreme": "10.50"}},
+    # Nagalagam Street: registry levels in feet (major 7) vs ours in metres (2.13) -> must not match
+    {"device_id": "Kelani Ganga_Nagalagam Street", "station_name": "Nagalagam Street", "status": "Active",
+     "institute_name": "Irrigation Department", "latitude": "6.96", "longitude": "79.88",
+     "threshold_value": {"alert": "4.00", "minor": "5.00", "major": "7.00", "extreme": "9.00"}},
+]
+
+
+def test_facts_extreme_method_institute_for_hmis_and_matching_arcgis_gauges(tmp_path):
+    eng = _engine(tmp_path)
+    irr_f = IrrigationFetcher(eng)
+    irr_f.ingest([], [
+        {"station": "Hanwella", "basin": "Kelani Ganga", "latitude": 6.9, "longitude": 80.08, "Unit": "m",
+         "Alert_Level": 6.5, "Minor_Flood_Level": 7.5, "Major_Flood_Level": 9.5, "Tributory": "Kelani Ganga",
+         "Elivation_m_MSL": 0.56},
+        {"station": "Nagalagam Street", "basin": "Kelani Ganga", "latitude": 6.96, "longitude": 79.88, "Unit": "ft",
+         "Alert_Level": 4, "Minor_Flood_Level": 5, "Major_Flood_Level": 7},
+    ])
+    f = hm.HmisFetcher(eng)
+    reg = hm.parse_registry(REGISTRY + ARCGIS_DEVICES + [
+        {"device_id": "Kelani River_Karawanella Bridge", "station_name": "Karawanella Bridge", "status": "Active",
+         "device_category_name": "Manual", "institute_name": "A C C I M T", "latitude": "7.02", "longitude": "80.26",
+         "threshold_value": {"alert": "3", "minor": "4", "major": "6", "extreme": "8"}}], all_devices=True)
+    f.ingest(reg, {"IDS": [(NOW, 8.06)], "Kelani River_Karawanella Bridge": [(NOW, 1.58)]})
+    irr_f.ingest([{"gauge": "Hanwella", "water_level": 2.6, "EditDate": int(NOW.timestamp() * 1000)},
+                  {"gauge": "Nagalagam Street", "water_level": 1.8, "EditDate": int(NOW.timestamp() * 1000)}], [])
+    g = {x["station"]: x for x in irr_f.get_gauges()}
+    assert g["Vadamunai Bridge"]["extreme_flood_level_m"] == 10
+    assert g["Karawanella Bridge"]["reading_method"] == "manual" and g["Karawanella Bridge"]["institute"] == "ACCIMT"
+    assert g["Hanwella"]["extreme_flood_level_m"] == 10.5 and g["Hanwella"]["reading_method"] == "automatic"
+    assert g["Hanwella"]["tributary"] == "Kelani Ganga" and g["Hanwella"]["gauge_elevation_m"] == 0.56
+    assert g["Nagalagam Street"]["extreme_flood_level_m"] is None  # feet vs metres: not matched
 
 
 def test_ingest_without_registry_uses_stored_thresholds(tmp_path):

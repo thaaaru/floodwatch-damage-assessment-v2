@@ -83,20 +83,80 @@ function gaugePopup(g: IrrigationStation): string {
         <div style="color:#6b7280">Alert</div><div>${m(g.alert_level_m)}</div>
         <div style="color:#6b7280">Minor flood</div><div>${m(g.minor_flood_level_m)}</div>
         <div style="color:#6b7280">Major flood</div><div>${m(g.major_flood_level_m)}</div>
+        ${g.extreme_flood_level_m ? `<div style="color:#6b7280">Extreme flood</div><div>${m(g.extreme_flood_level_m)}</div>` : ''}
       </div>
+      ${distanceLine(g)}
       <div style="font-size:10px;color:#6b7280;margin-top:6px">Reading: ${colomboTime(g.observed_at)} (Colombo)</div>
+      <div class="fw-gauge-stats" style="font-size:11px;color:#374151;margin-top:4px"></div>
       ${g.eta_next_threshold ? `<div style="font-size:11px;color:#374151;margin-top:6px">At the current rate${g.rise_rate_m_per_h ? ` (+${Math.round(g.rise_rate_m_per_h * 100)} cm/h)` : ''}: <b>${LEVEL_NAME[g.eta_next_threshold.level]} in ${aboutHours(g.eta_next_threshold.hours)}</b><div style="font-size:10px;color:#6b7280">Straight-line estimate from recent readings, not a forecast.</div></div>` : ''}
       ${g.stale ? `<div style="font-size:10px;color:#b91c1c;font-weight:700">Last reading ${hoursAgo(g.observed_at)} h ago &mdash; may be out of date</div>` : ''}
-      <div class="fw-gauge-chart" style="margin-top:6px;font-size:10px;color:#9ca3af">Loading 7-day levels&hellip;</div>
+      <div style="display:flex;gap:4px;margin-top:8px" role="group" aria-label="Chart period">
+        ${[7, 30].map((d) => `<button type="button" class="fw-chart-days" data-days="${d}" aria-pressed="${d === 7}" style="font-size:10px;padding:1px 6px;border:1px solid #cbd5e1;border-radius:4px;background:${d === 7 ? '#e2e8f0' : '#fff'};color:#0f172a;cursor:pointer">${d} days</button>`).join('')}
+      </div>
+      <div class="fw-gauge-chart" style="margin-top:4px;font-size:10px;color:#9ca3af">Loading 7-day levels&hellip;</div>
       <div class="fw-flow-outlook"></div>
+      ${factsLine(g)}
       <div style="font-size:9px;color:#9ca3af;margin-top:4px">${GAUGE_CREDIT}${g.source === 'hmis' ? ' (HMIS)' : ''}</div>
     </div>`;
 }
 
+// "1.94 m below major flood" for the next level up; above major, how far above it (and below extreme, if known).
+function distanceLine(g: IrrigationStation): string {
+  const lv = g.water_level_m;
+  if (lv === null || g.stale) return '';
+  const levels = ([['alert', g.alert_level_m], ['minor', g.minor_flood_level_m], ['major', g.major_flood_level_m]] as const)
+    .filter(([, v]) => v !== null) as [GaugeStatus, number][];
+  const next = levels.find(([, v]) => lv < v);
+  let text = '';
+  if (next) text = `${(next[1] - lv).toFixed(2)} m below ${LEVEL_NAME[next[0] as 'alert' | 'minor' | 'major'].toLowerCase()}`;
+  else if (g.major_flood_level_m !== null) {
+    text = `${(lv - g.major_flood_level_m).toFixed(2)} m above major flood`;
+    if (g.extreme_flood_level_m && lv < g.extreme_flood_level_m) text += `, ${(g.extreme_flood_level_m - lv).toFixed(2)} m below extreme`;
+  }
+  return text ? `<div style="font-size:11px;color:#374151;margin-top:6px">${text}</div>` : '';
+}
+
+// Tributary (when it differs from the basin), manual/automatic, operator, gauge elevation.
+function factsLine(g: IrrigationStation): string {
+  const parts = [
+    g.tributary && g.tributary !== g.basin ? `On ${esc(g.tributary)}` : '',
+    g.reading_method === 'manual' ? 'Read by hand' : g.reading_method === 'automatic' ? 'Automatic gauge' : '',
+    g.institute ? `Operated by ${esc(g.institute)}` : '',
+    g.gauge_elevation_m ? `${g.gauge_elevation_m.toFixed(1)} m above sea level` : '',
+  ].filter(Boolean);
+  return parts.length ? `<div style="font-size:10px;color:#6b7280;margin-top:6px">${parts.join(' &middot; ')}</div>` : '';
+}
+
+// Level at the reading nearest to time t, if one is within tol ms.
+function levelNear(pts: [number, number][], t: number, tol: number): number | null {
+  let best: [number, number] | null = null;
+  for (const p of pts) if (!best || Math.abs(p[0] - t) < Math.abs(best[0] - t)) best = p;
+  return best && Math.abs(best[0] - t) <= tol ? best[1] : null;
+}
+
+const cm = (d: number) => `${d > 0 ? '+' : d < 0 ? '&minus;' : '&plusmn;'}${Math.abs(Math.round(d * 100))} cm`;
+
+/** Change over 3 h and 24 h, and the peak over 24 h and the chart period, from the history readings. */
+export function gaugeStats(readings: GaugeReading[], days: number): string {
+  const pts = readings.filter((r) => r.level_m !== null).map((r) => [Date.parse(r.observed_at), r.level_m as number] as [number, number]);
+  if (pts.length < 2) return '';
+  const [tNow, lvNow] = pts[pts.length - 1];
+  const H = 3_600_000;
+  const changes = ([[3, 45 * 60_000], [24, 2 * H]] as const)
+    .map(([h, tol]) => { const then = levelNear(pts, tNow - h * H, tol); return then === null ? '' : `${cm(lvNow - then)} in ${h} h`; })
+    .filter(Boolean);
+  const peak = (since: number) => pts.filter(([t]) => t >= since).reduce((a, b) => (b[1] > a[1] ? b : a));
+  const p24 = peak(tNow - 24 * H);
+  const pAll = peak(tNow - days * 24 * H);
+  const peaks = [`24 h peak ${p24[1].toFixed(2)} m at ${colomboTime(new Date(p24[0]).toISOString())}`];
+  if (pAll[0] !== p24[0]) peaks.push(`${days}-day peak ${pAll[1].toFixed(2)} m on ${colomboTime(new Date(pAll[0]).toISOString())}`);
+  return [changes.length ? `Change: ${changes.join(', ')}` : '', ...peaks].filter(Boolean).map((s) => `<div>${s}</div>`).join('');
+}
+
 // 7-day level sparkline with dashed threshold lines.
-export function sparkline(readings: GaugeReading[], g: IrrigationStation, w = 220, h = 60): string {
+export function sparkline(readings: GaugeReading[], g: IrrigationStation, w = 220, h = 60, days = 7): string {
   const pts = readings.filter((r) => r.level_m !== null).map((r) => [Date.parse(r.observed_at), r.level_m as number]);
-  if (pts.length < 2) return 'No 7-day history yet';
+  if (pts.length < 2) return `No ${days}-day history yet`;
   const lines = ([['alert', g.alert_level_m], ['minor', g.minor_flood_level_m], ['major', g.major_flood_level_m]] as const)
     .filter(([, v]) => v !== null) as [GaugeStatus, number][];
   const ys = [...pts.map((p) => p[1]), ...lines.map(([, v]) => v)];
@@ -108,7 +168,7 @@ export function sparkline(readings: GaugeReading[], g: IrrigationStation, w = 22
   const th = lines
     .map(([k, v]) => `<line x1="0" x2="${w}" y1="${sy(v).toFixed(1)}" y2="${sy(v).toFixed(1)}" stroke="${STATUS_COLOR[k]}" stroke-dasharray="3 3" stroke-width="1"/>`)
     .join('');
-  return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="7-day water level">
+  return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="${days}-day water level">
     ${th}<polyline points="${path}" fill="none" stroke="#2563eb" stroke-width="1.5"/></svg>
     <div style="display:flex;justify-content:space-between;color:#6b7280">
       <span>${colomboTime(readings[0].observed_at)}</span><span>${y0.toFixed(2)}&ndash;${y1.toFixed(2)} m</span></div>`;
@@ -143,11 +203,28 @@ function singleMarker(g: IrrigationStation, pal: Palette, onSelect?: (g: Irrigat
   });
   marker.bindPopup(gaugePopup(g), { className: 'fw-light-popup', maxWidth: 260 });
   marker.on('popupopen', (e) => {
-    const el = (e as L.PopupEvent).popup.getElement()?.querySelector('.fw-gauge-chart');
-    if (!el) return;
-    api.getGaugeHistory(g.station)
-      .then((rows) => { el.innerHTML = sparkline(Array.isArray(rows) ? rows : [], g); })
-      .catch(() => { el.textContent = '7-day history unavailable'; });
+    const root = (e as L.PopupEvent).popup.getElement();
+    const el = root?.querySelector('.fw-gauge-chart');
+    const stats = root?.querySelector('.fw-gauge-stats');
+    if (!root || !el) return;
+    const load = (days: number) => {
+      el.textContent = `Loading ${days}-day levels…`;
+      api.getGaugeHistory(g.station, days)
+        .then((rows) => {
+          const r = Array.isArray(rows) ? rows : [];
+          el.innerHTML = sparkline(r, g, 220, 60, days);
+          if (stats && g.water_level_m !== null) stats.innerHTML = gaugeStats(r, days);
+        })
+        .catch(() => { el.textContent = `${days}-day history unavailable`; });
+    };
+    root.querySelectorAll<HTMLButtonElement>('.fw-chart-days').forEach((b) => b.addEventListener('click', () => {
+      root.querySelectorAll<HTMLButtonElement>('.fw-chart-days').forEach((x) => {
+        x.setAttribute('aria-pressed', String(x === b));
+        x.style.background = x === b ? '#e2e8f0' : '#fff';
+      });
+      load(Number(b.dataset.days));
+    }));
+    load(7);
     const flow = (e as L.PopupEvent).popup.getElement()?.querySelector<HTMLElement>('.fw-flow-outlook');
     if (flow) fillFlowOutlook(flow, [g.station]);
   });

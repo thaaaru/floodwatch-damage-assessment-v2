@@ -928,6 +928,13 @@ export interface IrrigationStation {
   // straight-line time to the next threshold at that rate (null past major or beyond 48 h).
   rise_rate_m_per_h?: number | null;
   eta_next_threshold?: { level: 'alert' | 'minor' | 'major'; hours: number } | null;
+  // Gauge facts, null when no source has them: extreme level and manual/automatic + operator from HMIS,
+  // tributary and gauge elevation (m above sea level) from the ArcGIS hydrostations layer.
+  extreme_flood_level_m?: number | null;
+  tributary?: string | null;
+  gauge_elevation_m?: number | null;
+  reading_method?: 'manual' | 'automatic' | null;
+  institute?: string | null;
 }
 
 export interface IrrigationResponse {

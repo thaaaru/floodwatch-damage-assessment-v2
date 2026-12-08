@@ -14,7 +14,7 @@ from app.services import irrigation_fetcher as irr
 
 def _engine(tmp_path):
     eng = create_engine(f"sqlite:///{tmp_path / 'g.db'}")
-    Base.metadata.create_all(eng, tables=[Base.metadata.tables["gauge_readings"], Base.metadata.tables["gauge_stations"]])
+    Base.metadata.create_all(eng, tables=[Base.metadata.tables[t] for t in ("gauge_readings", "gauge_stations", "gauge_info")])
     return eng
 
 

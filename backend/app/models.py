@@ -131,6 +131,21 @@ class GaugeStation(Base):
     major_m = Column(Float)
 
 
+class GaugeInfo(Base):
+    """Descriptive facts per gauge, filled by whichever source has them (own table so create_all adds it).
+
+    ArcGIS hydrostations: tributary, elevation. HMIS registry: extreme level, manual/auto, institute.
+    """
+    __tablename__ = "gauge_info"
+
+    gauge = Column(String(100), primary_key=True)
+    tributary = Column(String(100))
+    elevation_m = Column(Float)      # gauge elevation, m above mean sea level
+    extreme_m = Column(Float)        # HMIS "extreme" flood level, metres
+    method = Column(String(20))      # "manual" / "automatic"
+    institute = Column(String(100))  # who operates the gauge
+
+
 class RainDaily(Base):
     """Daily precipitation per district capital: ERA5 reanalysis via the Open-Meteo archive API (model data)."""
     __tablename__ = "rain_daily"

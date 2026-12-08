@@ -27,7 +27,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.engine import Engine
 
 from ..database import engine as default_engine
-from ..models import GaugeReading, GaugeStation
+from ..models import GaugeInfo, GaugeReading, GaugeStation
 
 logger = logging.getLogger(__name__)
 
@@ -548,6 +548,15 @@ def _insert(engine: Engine, table):
     return insert(table)
 
 
+def upsert_info(conn, engine: Engine, gauge: str, **fields) -> None:
+    """Set the given gauge_info fields (None values are skipped, so one source never blanks another's)."""
+    row = {k: v for k, v in fields.items() if v is not None}
+    if not row:
+        return
+    stmt = _insert(engine, GaugeInfo.__table__).values(gauge=gauge, **row)
+    conn.execute(stmt.on_conflict_do_update(index_elements=["gauge"], set_={c: stmt.excluded[c] for c in row}))
+
+
 class IrrigationFetcher:
     """Irrigation Dept gauges: scheduler-side sync into Postgres, DB-only reads."""
 
@@ -601,6 +610,8 @@ class IrrigationFetcher:
                 stmt = _insert(self.engine, GaugeStation.__table__).values(**row)
                 conn.execute(stmt.on_conflict_do_update(
                     index_elements=["gauge"], set_={c: stmt.excluded[c] for c in row if c != "gauge"}))
+                upsert_info(conn, self.engine, name, tributary=(st.get("Tributory") or "").strip() or None,
+                            elevation_m=_num(st.get("Elivation_m_MSL")), institute="Irrigation Department")
 
             if not units:  # stations call failed: fall back to stored units
                 units = {g: u for g, u in conn.execute(select(GaugeStation.gauge, GaugeStation.unit))}
@@ -695,6 +706,7 @@ class IrrigationFetcher:
             rows = conn.execute(select(ranked).where(ranked.c.rn <= RATE_READINGS)
                                 .order_by(ranked.c.gauge, ranked.c.rn)).mappings().all()
             stations = {r["gauge"]: dict(r) for r in conn.execute(select(GaugeStation.__table__)).mappings()}
+            info = {r["gauge"]: dict(r) for r in conn.execute(select(GaugeInfo.__table__)).mappings()}
 
         by_gauge: dict[str, list] = {}
         for r in rows:
@@ -743,6 +755,11 @@ class IrrigationFetcher:
                 "pct_to_major_flood": pct(th["major"]),
                 "rise_rate_m_per_h": round(rate, 3) if rate is not None else None,
                 "eta_next_threshold": eta_next_threshold(level, rate, th),
+                "extreme_flood_level_m": (info.get(name) or {}).get("extreme_m"),
+                "tributary": (info.get(name) or {}).get("tributary"),
+                "gauge_elevation_m": (info.get(name) or {}).get("elevation_m"),
+                "reading_method": (info.get(name) or {}).get("method"),
+                "institute": (info.get(name) or {}).get("institute"),
             })
         return sorted(out, key=lambda g: g["station"])
 

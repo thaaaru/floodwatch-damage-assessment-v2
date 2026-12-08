@@ -24,7 +24,7 @@ from sqlalchemy.engine import Engine
 
 from ..database import engine as default_engine
 from ..models import GaugeReading, GaugeStation
-from .irrigation_fetcher import _insert, _num
+from .irrigation_fetcher import _insert, _num, upsert_info
 
 logger = logging.getLogger(__name__)
 
@@ -59,26 +59,51 @@ def _rows(payload) -> list:
     return payload if isinstance(payload, list) else []
 
 
-def parse_registry(payload) -> dict[str, dict]:
-    """device_id -> {lat, lon, alert_m, minor_m, major_m} for our water-level devices.
+METHOD = {"manual": "manual", "auto": "automatic"}
+EXTRA_MATCH_M = 0.05  # an ArcGIS gauge takes HMIS facts only if both list the same major flood level
+
+
+def parse_registry(payload, all_devices: bool = False) -> dict[str, dict]:
+    """device_id -> {lat, lon, alert_m, minor_m, major_m, extreme_m, method, institute, names} per water-level device.
 
     The registry lists a device once per sensor; the water-level entry is the one whose thresholds carry
-    alert/minor/major (rain entries carry mm bands). Active entries win over inactive ones.
+    alert/minor/major (rain entries carry mm bands). Active entries win over inactive ones. Only our
+    HMIS_GAUGES unless all_devices (used to add facts to the ArcGIS gauges).
     """
     out: dict[str, dict] = {}
     for d in _rows(payload):
         dev = d.get("device_id")
         th = d.get("threshold_value") or {}
-        if dev not in HMIS_GAUGES or not isinstance(th, dict) or "major" not in th:
+        if not dev or (not all_devices and dev not in HMIS_GAUGES) or not isinstance(th, dict) or "major" not in th:
             continue
         active = (d.get("status") or "").lower() == "active"
         if dev in out and out[dev]["_active"] and not active:
             continue
+        names = {(d.get("station_name") or "").strip(), dev.split("_", 1)[-1].strip()} - {""}
         out[dev] = {
             "_active": active,
             "lat": _num(d.get("latitude")), "lon": _num(d.get("longitude")),
             "alert_m": _num(th.get("alert")), "minor_m": _num(th.get("minor")), "major_m": _num(th.get("major")),
+            "extreme_m": _num(th.get("extreme")),
+            "method": METHOD.get((d.get("device_category_name") or "").strip().lower()),
+            "institute": " ".join((d.get("institute_name") or "").split()).replace("A C C I M T", "ACCIMT") or None,
+            "names": names,
         }
+    return out
+
+
+def facts_for_arcgis(registry_all: dict[str, dict], stations: dict[str, dict]) -> dict[str, dict]:
+    """ArcGIS gauge name -> HMIS facts, for registry devices naming that gauge with the same major level."""
+    out: dict[str, dict] = {}
+    by_name = {n.lower(): n for n in stations}
+    for dev, r in registry_all.items():
+        if dev in HMIS_GAUGES or not r["_active"]:
+            continue
+        for n in r["names"]:
+            gauge = by_name.get(n.lower())
+            major = (stations.get(gauge) or {}).get("major_m")
+            if gauge and major and r["major_m"] and abs(major - r["major_m"]) <= EXTRA_MATCH_M:
+                out[gauge] = {k: r[k] for k in ("extreme_m", "method", "institute")}
     return out
 
 
@@ -106,10 +131,17 @@ class HmisFetcher:
         self.last_error: Optional[str] = None
 
     def ingest(self, registry: dict[str, dict], readings: dict[str, list]) -> int:
-        """Upsert stations (when the registry answered) and readings. Idempotent; returns readings offered."""
+        """Upsert stations and facts (when the registry answered) and readings. Idempotent; returns readings offered.
+
+        registry may hold every water-level device (parse_registry(all_devices=True)): ours become HMIS gauges,
+        the rest only add facts (extreme level, method, institute) to matching ArcGIS gauges.
+        """
         rows = []
         with self.engine.begin() as conn:
             stored = {r["gauge"]: dict(r) for r in conn.execute(select(GaugeStation.__table__)).mappings()}
+            arcgis = {g: s for g, s in stored.items() if g not in HMIS_NAMES}
+            for gauge, facts in facts_for_arcgis(registry, arcgis).items():
+                upsert_info(conn, self.engine, gauge, **facts)
             for dev, (name, basin) in HMIS_GAUGES.items():
                 reg = registry.get(dev)
                 if reg:
@@ -118,6 +150,8 @@ class HmisFetcher:
                     stmt = _insert(self.engine, GaugeStation.__table__).values(**row)
                     conn.execute(stmt.on_conflict_do_update(
                         index_elements=["gauge"], set_={c: stmt.excluded[c] for c in row if c != "gauge"}))
+                    upsert_info(conn, self.engine, name, extreme_m=reg["extreme_m"], method=reg["method"],
+                                institute=reg["institute"])
                 th = reg or stored.get(name) or {}
                 for t, level in readings.get(dev, []):
                     rows.append({"gauge": name, "basin": basin, "level_m": level, "rainfall_mm": None,
@@ -140,7 +174,7 @@ class HmisFetcher:
             try:
                 resp = await client.get(REGISTRY_URL)
                 resp.raise_for_status()
-                registry = parse_registry(resp.json())
+                registry = parse_registry(resp.json(), all_devices=True)
             except Exception as e:
                 errors.append(f"registry: {e}")
                 registry = {}
