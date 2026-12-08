@@ -164,12 +164,17 @@ async def check_data_quality():
 
 
 async def sync_river_gauges():
-    """Background job: the only caller of the Irrigation Dept gauge layers."""
+    """Background job: the only caller of the Irrigation Dept gauge sources (ArcGIS layer, then HMIS)."""
+    from ..services.hmis_fetcher import hmis_fetcher
     from ..services.irrigation_fetcher import irrigation_fetcher
     try:
         await irrigation_fetcher.sync_gauges()
     except Exception as e:
         logger.error(f"River gauge sync failed (serving stored data): {e}")
+    try:
+        await hmis_fetcher.sync()
+    except Exception as e:
+        logger.error(f"HMIS gauge sync failed (serving stored data): {e}")
 
 
 def start_scheduler():

@@ -903,8 +903,10 @@ export type GaugeTrend = 'rising' | 'falling' | 'steady' | null;
 // Irrigation Dept river gauge (latest reading, served from the DB).
 export interface IrrigationStation {
   station: string;
+  // Which Irrigation Dept feed: the public ArcGIS layer, or HMIS (hmis.gov.lk) for gauges not in that layer.
+  source?: 'arcgis' | 'hmis';
   basin: string | null;
-  river: string;
+  river: string | null;
   lat: number | null;
   lon: number | null;
   districts: string[];

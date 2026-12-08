@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """
-Irrigation Department river gauges (public ArcGIS, no key).
+Irrigation Department river gauges (public ArcGIS, no key). The HMIS-only gauges are added
+by hmis_fetcher.py into the same tables; get_gauges tags each gauge's source.
 
   - Readings:  gauges_2_view      (append-only, rolling ~7 days, ~40 gauges)
   - Stations:  hydrostations      (location, basin, Alert/Minor/Major levels, unit)
@@ -699,6 +700,8 @@ class IrrigationFetcher:
         for r in rows:
             by_gauge.setdefault(r["gauge"], []).append(r)
 
+        from .hmis_fetcher import HMIS_NAMES  # late: hmis_fetcher imports this module
+
         now = datetime.now(timezone.utc)
         out = []
         for name, recent in by_gauge.items():
@@ -718,6 +721,7 @@ class IrrigationFetcher:
             rate = rate if rate is not None and rate > 0 else None
             out.append({
                 "station": name,
+                "source": "hmis" if name in HMIS_NAMES else "arcgis",
                 "basin": latest["basin"] or (station or {}).get("basin"),
                 "river": latest["basin"] or (station or {}).get("basin") or (meta or {}).get("river"),
                 "lat": lat,

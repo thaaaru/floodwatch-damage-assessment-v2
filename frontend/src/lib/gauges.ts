@@ -89,7 +89,7 @@ function gaugePopup(g: IrrigationStation): string {
       ${g.stale ? `<div style="font-size:10px;color:#b91c1c;font-weight:700">Last reading ${hoursAgo(g.observed_at)} h ago &mdash; may be out of date</div>` : ''}
       <div class="fw-gauge-chart" style="margin-top:6px;font-size:10px;color:#9ca3af">Loading 7-day levels&hellip;</div>
       <div class="fw-flow-outlook"></div>
-      <div style="font-size:9px;color:#9ca3af;margin-top:4px">${GAUGE_CREDIT}</div>
+      <div style="font-size:9px;color:#9ca3af;margin-top:4px">${GAUGE_CREDIT}${g.source === 'hmis' ? ' (HMIS)' : ''}</div>
     </div>`;
 }
 

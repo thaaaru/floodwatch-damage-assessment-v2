@@ -54,7 +54,7 @@ export default function RiversToWatch({ gauges, onSelect }: { gauges: Irrigation
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-semibold text-white">{g.station}</span>
                     <span className="block truncate text-xs text-slate-400">
-                      {g.river}
+                      {g.river ?? 'River gauge'}
                       {g.water_level_m != null && <> · {g.water_level_m.toFixed(2)} m</>}
                       {g.trend === 'rising' && <> · rising{rate ? ` ${Math.round(rate * 100)} cm/h` : ''}</>}
                     </span>
