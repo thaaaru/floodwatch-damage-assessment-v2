@@ -21,12 +21,13 @@ class OpenMeteoService:
         self.base_url = settings.open_meteo_url
         self.timeout = 30.0
 
-    async def get_weather(self, latitude: float, longitude: float, hours: int = 24) -> dict:
+    async def get_weather(self, latitude: float, longitude: float, hours: int = 24,
+                          forecast_days: int | None = None) -> dict:
         """
         Fetch comprehensive weather data for given coordinates.
         Includes data for rain prediction and danger level calculation.
         """
-        forecast_days = max(4, (hours // 24) + 2)
+        forecast_days = forecast_days or max(4, (hours // 24) + 2)
         params = {
             "latitude": latitude,
             "longitude": longitude,
@@ -111,6 +112,9 @@ class OpenMeteoService:
         # Forecast data for next 24, 48 hours
         forecast_precip_24h = sum(precipitation_hourly[current_idx:current_idx + 24]) if precipitation_hourly else 0.0
         forecast_precip_48h = sum(precipitation_hourly[current_idx:current_idx + 48]) if precipitation_hourly else 0.0
+        # Next 7 days (168 h). None when the fetch didn't reach that far: never a short sum shown as 7 days.
+        forecast_precip_7d = (sum(p or 0 for p in precipitation_hourly[current_idx:current_idx + 168])
+                              if len(precipitation_hourly) >= current_idx + 168 else None)
 
         # Average precipitation probability for next 24 hours
         future_precip_prob = precip_probability[current_idx:current_idx + 24]
@@ -170,6 +174,7 @@ class OpenMeteoService:
             "rainfall_72h_mm": rainfall_72h,
             "forecast_precip_24h_mm": forecast_precip_24h,
             "forecast_precip_48h_mm": forecast_precip_48h,
+            "forecast_precip_7d_mm": forecast_precip_7d,
             "precipitation_probability": avg_precip_probability,
             "hours": hours,
             "temperature_c": current.get("temperature_2m"),

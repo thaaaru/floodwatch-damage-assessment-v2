@@ -41,6 +41,7 @@ export interface WeatherSummary {
   rainfall_72h_mm: number;
   forecast_precip_24h_mm: number;
   forecast_precip_48h_mm: number;
+  forecast_precip_7d_mm?: number | null; // null/absent until the cache has a 7-day fetch
   precipitation_probability: number;
   temperature_c: number | null;
   humidity_percent: number | null;
@@ -106,6 +107,7 @@ export interface DistrictForecast {
   forecast_daily: DailyForecast[];
   forecast_precip_24h_mm: number;
   forecast_precip_48h_mm: number;
+  forecast_precip_7d_mm?: number | null;
 }
 
 export interface ForecastAlert {

@@ -7,7 +7,7 @@
 import L from 'leaflet';
 import { api, RainOdds, WeatherSummary } from '@/lib/api';
 
-export type ForecastWindow = 24 | 48;
+export type ForecastWindow = 24 | 48 | 168; // 168 h: 7-day total
 type ForecastView = ForecastWindow | 'p50'; // 'p50': chance of over 50 mm in the next 24 h (ensemble)
 
 const BINS: { max: number; label: string; color: string }[] = [
@@ -26,6 +26,10 @@ export const binColor = (mm: number) => (BINS.find((b) => mm < b.max) ?? BINS[BI
 const ODDS_BINS = [10, 25, 50, 75, Infinity].map((max, i) => ({ max, label: ['0–10', '10–25', '25–50', '50–75', '>75'][i], color: BINS[i].color }));
 const oddsColor = (pct: number) => (ODDS_BINS.find((b) => pct < b.max) ?? ODDS_BINS[ODDS_BINS.length - 1]).color;
 const NO_ODDS = '#e5e7eb';
+// A week's total runs far higher than a day's, so the 7-day view gets its own steps on the same colours.
+const WEEK_BINS = [25, 75, 150, 300, Infinity].map((max, i) => ({ max, label: ['0–25', '25–75', '75–150', '150–300', '>300'][i], color: BINS[i].color }));
+const weekColor = (v: number) => (WEEK_BINS.find((b) => v < b.max) ?? WEEK_BINS[WEEK_BINS.length - 1]).color;
+const WEEK_NOTE = 'Total for the next 7 days. Days 4–7 are less certain.';
 
 const esc = (v: unknown) =>
   String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
@@ -39,6 +43,7 @@ function popup(w: WeatherSummary, o?: RainOdds): string {
     <div style="display:grid;grid-template-columns:auto auto;gap:2px 12px;font-size:11px;margin-top:6px">
       <div style="color:#6b7280">Forecast next 24 h</div><div style="font-weight:700">${mm(w.forecast_precip_24h_mm)}</div>
       <div style="color:#6b7280">Forecast next 48 h</div><div style="font-weight:700">${mm(w.forecast_precip_48h_mm)}</div>
+      <div style="color:#6b7280">Next 7 days (less certain)</div><div style="font-weight:700">${mm(w.forecast_precip_7d_mm)}</div>
       <div style="color:#6b7280">Chance of rain</div><div>${w.precipitation_probability == null ? '—' : `${Math.round(w.precipitation_probability)}%`}</div>
       <div style="color:#6b7280">Past 24 h rain</div><div>${mm(w.rainfall_24h_mm)}</div>
     </div>
@@ -69,10 +74,12 @@ export function createForecastLayer(map: L.Map): L.LayerGroup {
     for (const w of data ?? []) {
       if (w.latitude == null || w.longitude == null) continue;
       const o = odds.get(w.district);
-      const value = view === 48 ? w.forecast_precip_48h_mm : w.forecast_precip_24h_mm;
+      const value = view === 168 ? w.forecast_precip_7d_mm : view === 48 ? w.forecast_precip_48h_mm : w.forecast_precip_24h_mm;
       const [fill, tip] = view === 'p50'
         ? [o ? oddsColor(o.p50) : NO_ODDS, o ? `${o.p50}% chance of over 50 mm, next 24 h` : 'no ensemble data']
-        : [binColor(value ?? 0), `${mm(value)} forecast, next ${view} h`];
+        : view === 168
+          ? [value == null ? NO_ODDS : weekColor(value), value == null ? 'no 7-day forecast yet' : `${mm(value)} forecast, next 7 days (less certain)`]
+          : [binColor(value ?? 0), `${mm(value)} forecast, next ${view} h`];
       L.circleMarker([w.latitude, w.longitude], {
         pane: PANE, radius: 7, weight: 1, color: '#1e293b', fillColor: fill, fillOpacity: 0.9,
       }).bindTooltip(`<b>${esc(w.district)}</b> &mdash; ${tip}`, {
@@ -90,13 +97,14 @@ export function createForecastLayer(map: L.Map): L.LayerGroup {
     const body = el.querySelector('div') as HTMLDivElement;
     const render = () => {
       // The ">50 mm chance" view only once the ensemble has loaded.
-      const views: [ForecastView, string][] = [[24, '24 h'], [48, '48 h'], ...(odds.size ? [['p50', '>50 mm chance']] as [ForecastView, string][] : [])];
+      const views: [ForecastView, string][] = [[24, '24 h'], [48, '48 h'], [168, '7 days'], ...(odds.size ? [['p50', '>50 mm chance']] as [ForecastView, string][] : [])];
       const odd = view === 'p50';
+      const week = view === 168;
       body.innerHTML = `<div class="fw-forecast-switch">${views.map(([v, text]) =>
           `<button type="button" data-v="${v}" aria-pressed="${v === view}">${text}</button>`).join('')}</div>
-        ${(odd ? ODDS_BINS : BINS).map((b) => `<div class="fw-forecast-row"><span style="background:${b.color}"></span>${b.label}${odd ? '%' : ' mm'}</div>`).join('')}
-        ${odd ? `<div class="fw-forecast-row"><span style="background:${NO_ODDS}"></span>No ensemble data</div>` : ''}
-        <div class="fw-forecast-note">${odd ? `Chance of over 50 mm in the next 24 h: ${ODDS_LABEL}` : FORECAST_LABEL}</div>`;
+        ${(odd ? ODDS_BINS : week ? WEEK_BINS : BINS).map((b) => `<div class="fw-forecast-row"><span style="background:${b.color}"></span>${b.label}${odd ? '%' : ' mm'}</div>`).join('')}
+        ${odd || week ? `<div class="fw-forecast-row"><span style="background:${NO_ODDS}"></span>${odd ? 'No ensemble data' : 'No 7-day forecast yet'}</div>` : ''}
+        <div class="fw-forecast-note">${odd ? `Chance of over 50 mm in the next 24 h: ${ODDS_LABEL}` : week ? `${WEEK_NOTE} ${FORECAST_LABEL}` : FORECAST_LABEL}</div>`;
       body.querySelectorAll('button').forEach((btn) => btn.addEventListener('click', () => {
         view = btn.dataset.v === 'p50' ? 'p50' : (Number(btn.dataset.v) as ForecastWindow);
         render();

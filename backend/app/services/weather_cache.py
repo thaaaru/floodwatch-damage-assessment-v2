@@ -226,7 +226,8 @@ class WeatherCache:
                             data = await weather_service.get_weather(
                                 district["latitude"],
                                 district["longitude"],
-                                hours=72
+                                hours=72,
+                                forecast_days=9,  # reaches 7 days ahead for the 7-day forecast total
                             )
                             new_cache[district["name"]] = {
                                 "district": district["name"],
@@ -288,6 +289,7 @@ class WeatherCache:
                     "rainfall_72h_mm": data.get("rainfall_72h_mm", 0.0),
                     "forecast_precip_24h_mm": data.get("forecast_precip_24h_mm", 0.0),
                     "forecast_precip_48h_mm": data.get("forecast_precip_48h_mm", 0.0),
+                    "forecast_precip_7d_mm": data.get("forecast_precip_7d_mm"),
                     "precipitation_probability": data.get("precipitation_probability", 0),
                     "temperature_c": data.get("temperature_c"),
                     "humidity_percent": data.get("humidity_percent"),
@@ -341,6 +343,7 @@ class WeatherCache:
                             "forecast_daily": forecast_daily,
                             "forecast_precip_24h_mm": data.get("forecast_precip_24h_mm", 0.0),
                             "forecast_precip_48h_mm": data.get("forecast_precip_48h_mm", 0.0),
+                            "forecast_precip_7d_mm": data.get("forecast_precip_7d_mm"),
                         })
                 except Exception as e:
                     logger.error(f"Error processing forecast for {district_name}: {e}")
